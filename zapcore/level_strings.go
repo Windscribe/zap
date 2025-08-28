@@ -20,7 +20,10 @@
 
 package zapcore
 
-import "go.uber.org/zap/internal/color"
+import (
+	"go.uber.org/zap/internal/color"
+	"go.uber.org/zap/zapcore/customlevels"
+)
 
 var (
 	_levelToColor = map[Level]color.Color{
@@ -39,8 +42,55 @@ var (
 )
 
 func init() {
-	for level, color := range _levelToColor {
+	// Initialize built-in level colors
+	initBuiltinLevelColors()
+
+	// Register callback for custom level registration
+	customlevels.GlobalRegistry().OnLevelRegistered(func(metadata *customlevels.CustomLevelMetadata) {
+		l := Level(metadata.Value)
+		_levelToColor[l] = metadata.Color
+		_levelToLowercaseColorString[l] = metadata.Color.Add(metadata.Name)
+		_levelToCapitalColorString[l] = metadata.Color.Add(metadata.Name)
+	})
+}
+
+func initBuiltinLevelColors() {
+	builtinColors := map[Level]color.Color{
+		DebugLevel:  color.Magenta,
+		InfoLevel:   color.Blue,
+		WarnLevel:   color.Yellow,
+		ErrorLevel:  color.Red,
+		DPanicLevel: color.Red,
+		PanicLevel:  color.Red,
+		FatalLevel:  color.Red,
+	}
+
+	for level, color := range builtinColors {
+		_levelToColor[level] = color
 		_levelToLowercaseColorString[level] = color.Add(level.String())
 		_levelToCapitalColorString[level] = color.Add(level.CapitalString())
 	}
+}
+
+// GetLevelColor returns the color for a given level
+func GetLevelColor(l Level) color.Color {
+	if color, exists := _levelToColor[l]; exists {
+		return color
+	}
+	return _unknownLevelColor
+}
+
+// GetLevelColorString returns the colored string for a level
+func GetLevelColorString(l Level, uppercase bool) string {
+	if uppercase {
+		if str, exists := _levelToCapitalColorString[l]; exists {
+			return str
+		}
+		return _unknownLevelColor.Add(l.CapitalString())
+	}
+
+	if str, exists := _levelToLowercaseColorString[l]; exists {
+		return str
+	}
+	return _unknownLevelColor.Add(l.String())
 }
