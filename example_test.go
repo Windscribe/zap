@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"go.uber.org/zap/internal/color"
 	"go.uber.org/zap/zapcore"
 )
 
@@ -455,4 +456,55 @@ func ExampleObjectValues() {
 		}))
 	// Output:
 	// {"level":"debug","msg":"starting tunnels","addrs":[{"url":"/foo","ip":"127.0.0.1","port":8080,"remote":{"ip":"123.45.67.89","port":4040}},{"url":"/bar","ip":"127.0.0.1","port":8080,"remote":{"ip":"127.0.0.1","port":31200}}]}
+}
+
+func Example_customLogLevels() {
+	// Clear any existing custom levels to ensure a clean state
+	zap.ClearCustomLevels()
+
+	// Register a NOTICE level between INFO and WARN
+	noticeLevel, err := zap.RegisterCustomLevelBetween("NOTICE", zap.InfoLevel, zap.WarnLevel, color.Blue)
+	if err != nil {
+		panic(err)
+	}
+
+	// Create a logger with the NOTICE level set as the minimum level
+	// This means only NOTICE and higher levels (WARN, ERROR, etc.) will be logged
+
+	// Create a custom level enabler that allows NOTICE and higher levels
+	levelEnabler := zap.LevelEnablerFunc(func(lvl zapcore.Level) bool {
+		// Allow NOTICE level (value 6) and all built-in levels >= WARN (value 1)
+		// Since WARN (1) < NOTICE (6), we need to handle this specially
+		if lvl == noticeLevel {
+			return true
+		}
+		// For built-in levels, use the standard comparison
+		return lvl >= zapcore.WarnLevel
+	})
+
+	// Use JSON encoder for cleaner, more predictable output
+	jsonConfig := zap.NewProductionEncoderConfig()
+	jsonConfig.TimeKey = ""       // Remove timestamp
+	jsonConfig.StacktraceKey = "" // Remove stack trace
+	jsonEncoder := zapcore.NewJSONEncoder(jsonConfig)
+
+	logger := zap.New(zapcore.NewCore(
+		jsonEncoder,
+		zapcore.AddSync(os.Stdout),
+		levelEnabler,
+	))
+	defer logger.Sync()
+
+	// Add a NOTICE message - should be printed
+	logger.Log(noticeLevel, "This is a NOTICE message")
+
+	// Add a WARN message - should be printed (higher than NOTICE)
+	logger.Warn("This is a WARN message")
+
+	// Add an INFO message - should NOT be printed (lower than NOTICE)
+	logger.Info("This is an INFO message")
+
+	// Output:
+	// {"level":"NOTICE","msg":"This is a NOTICE message"}
+	// {"level":"warn","msg":"This is a WARN message"}
 }

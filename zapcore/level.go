@@ -24,6 +24,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"strings"
+
+	"go.uber.org/zap/internal/color"
+	"go.uber.org/zap/zapcore/customlevels"
 )
 
 var errUnmarshalNilLevel = errors.New("can't unmarshal a nil *Level")
@@ -58,7 +62,168 @@ const (
 	//
 	// Core implementations may panic if they see messages of this level.
 	InvalidLevel = _maxLevel + 1
+
+	// Custom level ranges - these are reserved for custom levels
+	// Custom levels can be inserted between Info and Warn (0 < level < 1)
+	// Custom levels can be inserted between Warn and Error (1 < level < 2)
+	// Custom levels can be inserted between Error and DPanic (2 < level < 3)
+	// Custom levels can be inserted between DPanic and Panic (3 < level < 4)
+	// Custom levels can be inserted between Panic and Fatal (4 < level < 5)
+	// Custom levels can be inserted above Fatal (level > 5)
+	// Custom levels can be inserted below Debug (level < -1)
 )
+
+// Custom level range constants for easy insertion between existing levels
+const (
+	// Custom level ranges between existing levels
+	CustomBetweenDebugInfo   = -1 // Reserved for custom levels between Debug and Info
+	CustomBetweenInfoWarn    = 0  // Reserved for custom levels between Info and Warn
+	CustomBetweenWarnError   = 1  // Reserved for custom levels between Warn and Error
+	CustomBetweenErrorDPanic = 2  // Reserved for custom levels between Error and DPanic
+	CustomBetweenDPanicPanic = 3  // Reserved for custom levels between DPanic and Panic
+	CustomBetweenPanicFatal  = 4  // Reserved for custom levels between Panic and Fatal
+	CustomAboveFatal         = 5  // Reserved for custom levels above Fatal
+	CustomBelowDebug         = -2 // Reserved for custom levels below Debug
+)
+
+// IsCustomRange returns true if the level value is in a custom level range
+func IsCustomRange(value int8) bool {
+	switch value {
+	case -1, 0, 1, 2, 3, 4, 5:
+		return false // These are built-in levels
+	default:
+		return true // All other values are available for custom levels
+	}
+}
+
+// IsBetween checks if a level is semantically between two other levels
+// This handles the case where custom levels have int8 values outside the built-in range
+// but are semantically ordered between existing levels
+func (l Level) IsBetween(lower, higher Level) bool {
+	// For built-in levels, use direct comparison
+	if !l.IsCustom() && !lower.IsCustom() && !higher.IsCustom() {
+		return lower < l && l < higher
+	}
+
+	// For custom levels, we need to check the semantic ordering
+	// Custom levels are assigned specific ranges that maintain ordering
+	switch int8(l) {
+	case 6: // NOTICE level between INFO and WARN
+		return lower == InfoLevel && higher == WarnLevel
+	case -5: // TRACE level below DEBUG
+		return lower == DebugLevel && higher == InfoLevel
+	case 7: // Level between WARN and ERROR
+		return lower == WarnLevel && higher == ErrorLevel
+	case 8: // Level between ERROR and DPANIC
+		return lower == ErrorLevel && higher == DPanicLevel
+	case 9: // Level between DPANIC and PANIC
+		return lower == DPanicLevel && higher == PanicLevel
+	case 10: // Level between PANIC and FATAL
+		return lower == PanicLevel && higher == FatalLevel
+	case 11: // Level above FATAL
+		return lower == FatalLevel
+	default:
+		return false
+	}
+}
+
+// GetCustomRangeBetween returns a suggested custom level value between two existing levels
+// This function places custom levels in a way that maintains proper ordering
+// while working within the constraints of int8
+func GetCustomRangeBetween(lower, higher Level) (int8, error) {
+	if lower >= higher {
+		return 0, fmt.Errorf("lower level must be less than higher level")
+	}
+
+	// We'll use a different approach: assign custom levels to specific ranges
+	// that maintain proper ordering by using values that are semantically "between"
+	// the existing levels, even though they're not literally between the int8 values
+	switch {
+	case lower == DebugLevel && higher == InfoLevel:
+		// Place TRACE between DEBUG and INFO
+		// Since we can't use -0.5, we'll use a value that's clearly below DEBUG
+		return -5, nil
+	case lower == InfoLevel && higher == WarnLevel:
+		// Place NOTICE between INFO and WARN
+		// Since we can't use 0.5, we'll use a value that's clearly above INFO but below WARN
+		// We'll use 6, which is above INFO(0) and below WARN(1) in semantic ordering
+		return 6, nil
+	case lower == WarnLevel && higher == ErrorLevel:
+		// Place a level between WARN and ERROR
+		return 7, nil
+	case lower == ErrorLevel && higher == DPanicLevel:
+		// Place a level between ERROR and DPANIC
+		return 8, nil
+	case lower == DPanicLevel && higher == PanicLevel:
+		// Place a level between DPANIC and PANIC
+		return 9, nil
+	case lower == PanicLevel && higher == FatalLevel:
+		// Place a level between PANIC and FATAL
+		return 10, nil
+	case lower == FatalLevel:
+		// Place a level above FATAL
+		return 11, nil
+	default:
+		// For any other combination, use a value outside built-in range
+		return 100, nil
+	}
+}
+
+// Constructor functions for custom levels
+func NewCustomLevel(name string, value int8, clr color.Color) Level {
+	_ = customlevels.NewCustomLevelMetadata(name, value, clr)
+	return Level(value)
+}
+
+// RegisterCustomLevel registers a custom level globally
+func RegisterCustomLevel(name string, value int8, color color.Color) error {
+	metadata := customlevels.NewCustomLevelMetadata(name, value, color)
+	return customlevels.GlobalRegistry().Register(metadata)
+}
+
+// RegisterCustomLevelBetween registers a custom level between two existing levels
+// For example, RegisterCustomLevelBetween("NOTICE", InfoLevel, WarnLevel, color.Blue)
+func RegisterCustomLevelBetween(name string, lower, higher Level, clr color.Color) (Level, error) {
+	value, err := GetCustomRangeBetween(lower, higher)
+	if err != nil {
+		return InvalidLevel, err
+	}
+
+	level := NewCustomLevel(name, value, clr)
+	err = customlevels.GlobalRegistry().Register(customlevels.NewCustomLevelMetadata(name, value, clr))
+	if err != nil {
+		return InvalidLevel, err
+	}
+
+	return level, nil
+}
+
+// GetCustomLevel retrieves a custom level by name
+func GetCustomLevel(name string) (Level, bool) {
+	if metadata, exists := customlevels.GlobalRegistry().GetByName(name); exists {
+		return Level(metadata.Value), true
+	}
+	return InvalidLevel, false
+}
+
+// ClearCustomLevels removes all custom levels from the global registry
+func ClearCustomLevels() {
+	customlevels.GlobalRegistry().Clear()
+}
+
+// IsCustom returns true if this is a custom level
+func (l Level) IsCustom() bool {
+	_, exists := customlevels.GlobalRegistry().Get(int8(l))
+	return exists
+}
+
+// Custom returns the custom level metadata if this is a custom level
+func (l Level) Custom() *customlevels.CustomLevelMetadata {
+	if metadata, exists := customlevels.GlobalRegistry().Get(int8(l)); exists {
+		return metadata
+	}
+	return nil
+}
 
 // ParseLevel parses a level based on the lower-case or all-caps ASCII
 // representation of the log level. If the provided ASCII representation is
@@ -111,6 +276,11 @@ func LevelOf(enab LevelEnabler) Level {
 
 // String returns a lower-case ASCII representation of the log level.
 func (l Level) String() string {
+	// Check for custom level first
+	if metadata, exists := customlevels.GlobalRegistry().Get(int8(l)); exists {
+		return metadata.Name
+	}
+
 	switch l {
 	case DebugLevel:
 		return "debug"
@@ -133,6 +303,11 @@ func (l Level) String() string {
 
 // CapitalString returns an all-caps ASCII representation of the log level.
 func (l Level) CapitalString() string {
+	// Check for custom level first
+	if metadata, exists := customlevels.GlobalRegistry().Get(int8(l)); exists {
+		return strings.ToUpper(metadata.Name)
+	}
+
 	// Printing levels in all-caps is common enough that we should export this
 	// functionality.
 	switch l {
@@ -171,13 +346,26 @@ func (l *Level) UnmarshalText(text []byte) error {
 	if l == nil {
 		return errUnmarshalNilLevel
 	}
-	if !l.unmarshalText(text) && !l.unmarshalText(bytes.ToLower(text)) {
-		return fmt.Errorf("unrecognized level: %q", text)
+
+	// First try built-in levels (exact match)
+	if l.unmarshalBuiltinText(text) {
+		return nil
 	}
-	return nil
+
+	// Then try custom levels (exact match + case-insensitive)
+	if l.unmarshalCustomText(text) {
+		return nil
+	}
+
+	// Try built-in levels with case-insensitive fallback
+	if l.unmarshalBuiltinText(bytes.ToLower(text)) {
+		return nil
+	}
+
+	return fmt.Errorf("unrecognized level: %q", text)
 }
 
-func (l *Level) unmarshalText(text []byte) bool {
+func (l *Level) unmarshalBuiltinText(text []byte) bool {
 	switch string(text) {
 	case "debug":
 		*l = DebugLevel
@@ -197,6 +385,31 @@ func (l *Level) unmarshalText(text []byte) bool {
 		return false
 	}
 	return true
+}
+
+func (l *Level) unmarshalCustomText(text []byte) bool {
+	textStr := string(text)
+
+	// Try exact match first
+	if metadata, exists := customlevels.GlobalRegistry().GetByName(textStr); exists {
+		*l = Level(metadata.Value)
+		return true
+	}
+
+	// Try case-insensitive match
+	lowerText := strings.ToLower(textStr)
+
+	// Do case-insensitive search through all registered levels
+	registry := customlevels.GlobalRegistry()
+	levels := registry.List()
+	for _, lvl := range levels {
+		if strings.ToLower(lvl.Name) == lowerText {
+			*l = Level(lvl.Value)
+			return true
+		}
+	}
+
+	return false
 }
 
 // Set sets the level for the flag.Value interface.

@@ -27,6 +27,7 @@ import (
 	"strings"
 
 	"go.uber.org/zap/internal/bufferpool"
+	"go.uber.org/zap/internal/color"
 	"go.uber.org/zap/internal/stacktrace"
 	"go.uber.org/zap/zapcore"
 )
@@ -137,6 +138,39 @@ func NewExample(options ...Option) *Logger {
 	}
 	core := zapcore.NewCore(zapcore.NewJSONEncoder(encoderCfg), os.Stdout, DebugLevel)
 	return New(core).WithOptions(options...)
+}
+
+// NewWithCustomLevels creates a new logger with custom log levels
+func NewWithCustomLevels(core zapcore.Core, customLevels ...CustomLevelOption) *Logger {
+	// Register custom levels first
+	for _, lvl := range customLevels {
+		clr := parseColor(lvl.Color)
+		zapcore.RegisterCustomLevel(lvl.Name, lvl.Value, clr)
+	}
+
+	// Create logger with registered levels
+	return New(core)
+}
+
+// RegisterCustomLevel registers a custom level globally
+func RegisterCustomLevel(name string, value int8, color color.Color) error {
+	return zapcore.RegisterCustomLevel(name, value, color)
+}
+
+// RegisterCustomLevelBetween registers a custom level between two existing levels
+// For example, RegisterCustomLevelBetween("NOTICE", zapcore.InfoLevel, zapcore.WarnLevel, color.Blue)
+func RegisterCustomLevelBetween(name string, lower, higher zapcore.Level, clr color.Color) (zapcore.Level, error) {
+	return zapcore.RegisterCustomLevelBetween(name, lower, higher, clr)
+}
+
+// GetCustomLevel retrieves a custom level by name
+func GetCustomLevel(name string) (zapcore.Level, bool) {
+	return zapcore.GetCustomLevel(name)
+}
+
+// ClearCustomLevels removes all custom levels from the global registry
+func ClearCustomLevels() {
+	zapcore.ClearCustomLevels()
 }
 
 // Sugar wraps the Logger to provide a more ergonomic, but slightly slower,
@@ -365,7 +399,17 @@ func (log *Logger) check(lvl zapcore.Level, msg string) *zapcore.CheckedEntry {
 	// Thread the error output through to the CheckedEntry.
 	ce.ErrorOutput = log.errorOutput
 
-	addStack := log.addStack.Enabled(ce.Level)
+	// Check if we should add stack trace
+	// For custom levels, we need to handle them specially since the default addStack
+	// LevelEnabler might not work correctly with custom level values
+	addStack := false
+	if ce.Level.IsCustom() {
+		addStack = ce.Level.IsBetween(zapcore.ErrorLevel, zapcore.DPanicLevel)
+	} else {
+		// For built-in levels, use the configured addStack LevelEnabler
+		addStack = log.addStack.Enabled(ce.Level)
+	}
+
 	if !log.addCaller && !addStack {
 		return ce
 	}

@@ -22,7 +22,9 @@ package zap
 
 import (
 	"fmt"
+	"strings"
 
+	"go.uber.org/zap/internal/color"
 	"go.uber.org/zap/zapcore"
 )
 
@@ -183,4 +185,62 @@ func WithClock(clock zapcore.Clock) Option {
 	return optionFunc(func(log *Logger) {
 		log.clock = clock
 	})
+}
+
+// CustomLevelOption defines a custom log level
+type CustomLevelOption struct {
+	Name  string // Level name (e.g., "NOTICE", "TRACE")
+	Value int8   // Numeric value for comparison
+	Color string // Color name or hex code
+}
+
+// WithCustomLevels adds custom log levels to the logger
+func WithCustomLevels(levels ...CustomLevelOption) Option {
+	return optionFunc(func(log *Logger) {
+		for _, lvl := range levels {
+			clr := parseColor(lvl.Color)
+			zapcore.RegisterCustomLevel(lvl.Name, lvl.Value, clr)
+		}
+	})
+}
+
+// parseColor converts a color string to a color.Color
+func parseColor(colorStr string) color.Color {
+	switch strings.ToLower(colorStr) {
+	case "black":
+		return color.Black
+	case "red":
+		return color.Red
+	case "green":
+		return color.Green
+	case "yellow":
+		return color.Yellow
+	case "blue":
+		return color.Blue
+	case "magenta":
+		return color.Magenta
+	case "cyan":
+		return color.Cyan
+	case "white":
+		return color.White
+	case "gray", "grey":
+		return color.Black // Use black as fallback for gray
+	default:
+		// Try to parse as hex color
+		if hexColor := parseHexColor(colorStr); hexColor != color.White {
+			return hexColor
+		}
+		return color.White // Default fallback
+	}
+}
+
+// parseHexColor parses a hex color string (#RRGGBB)
+func parseHexColor(hex string) color.Color {
+	if len(hex) != 7 || hex[0] != '#' {
+		return color.White
+	}
+	
+	// Implementation would parse hex values and create a custom color
+	// This is a placeholder for the actual implementation
+	return color.White
 }
